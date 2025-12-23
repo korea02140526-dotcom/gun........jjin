@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>풍선 팡팡 - 500점의 정복자</title>
+    <style>
+        body {
+            margin: 0; padding: 0; overflow: hidden;
+            background: #87CEEB; font-family: 'Malgun Gothic', sans-serif;
+            touch-action: none; user-select: none;
+        }
+        #gameCanvas { display: block; }
+
+        .overlay {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0, 0, 0, 0.4); display: flex; justify-content: center;
+            align-items: center; z-index: 10; backdrop-filter: blur(5px);
+        }
+        .menu-card {
+            background: white; padding: 30px; border-radius: 30px;
+            text-align: center; box-shadow: 0 10px 30px rgba(0,0,0,0.3);
+            width: 80%; max-width: 350px;
+        }
+        h1 { margin-top: 0; color: #ff4757; }
+        .stats-container {
+            position: absolute; top: 20px; left: 0; width: 100%;
+            display: flex; justify-content: space-around; pointer-events: none; z-index: 5;
+        }
+        .stats {
+            background: rgba(255, 255, 255, 0.9); padding: 10px 15px;
+            border-radius: 20px; font-weight: bold; border: 2px solid #fff;
+        }
+        button {
+            border: none; padding: 15px; border-radius: 15px; width: 100%;
+            font-size: 1.1rem; font-weight: bold; color: white; cursor: pointer; margin-top: 10px;
+        }
+        .btn-easy { background: #2ecc71; }
+        .btn-normal { background: #f1c40f; }
+        .btn-hard { background: #e74c3c; }
+        .hidden { display: none !important; }
+        #victory-screen h1 { color: #f1c40f; }
+    </style>
+</head>
+<body>
+
+    <div id="start-screen" class="overlay">
+        <div class="menu-card">
+            <h1>🎈 풍선 팡팡!</h1>
+            <p>500점을 얻으면 승리합니다!<br>특수 풍선을 찾아보세요!</p>
+            <button class="btn-easy" onclick="initGame('easy')">쉬움 (기회 20)</button>
+            <button class="btn-normal" onclick="initGame('normal')">보통 (기회 15)</button>
+            <button class="btn-hard" onclick="initGame('hard')">어려움 (기회 10)</button>
+        </div>
+    </div>
+
+    <div id="victory-screen" class="overlay hidden">
+        <div class="menu-card">
+            <h1>🎉 VICTORY! 🎉</h1>
+            <p>축하합니다! 500점을 달성했습니다!</p>
+            <button class="btn-easy" onclick="location.reload()">한 번 더 하기</button>
+        </div>
+    </div>
+
+    <div id="game-over-screen" class="overlay hidden">
+        <div class="menu-card">
+            <h1>GAME OVER</h1>
+            <h2 id="final-score">점수: 0</h2>
+            <button class="btn-hard" onclick="location.reload()">다시 도전</button>
+        </div>
+    </div>
+
+    <div class="stats-container">
+        <div class="stats">점수: <span id="score">0</span> / 500</div>
+        <div class="stats">기회: <span id="lives">0</span></div>
+    </div>
+
+    <canvas id="gameCanvas"></canvas>
+
+    <script>
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        
+        let score = 0, missed = 0, maxMissed = 0;
+        let spawnInterval = 0, lastSpawnTime = 0, gameStartTime = 0;
+        let isRunning = false;
+        
+        let balloons = [], particles = [], clouds = [];
+
+        const config = {
+            easy: { interval: 1600, limit: 20 },
+            normal: { interval: 1400, limit: 15 },
+            hard: { interval: 1200, limit: 10 }
+        };
+
+        function resize() {
+            canvas.width = window.innerWidth;
+            canvas.height = window.innerHeight;
+        }
+        window.addEventListener('resize', resize);
+        resize();
+
+        class Cloud {
+            constructor() { this.reset(); this.x = Math.random() * canvas.width; }
+            reset() {
+                this.x = canvas.width + 150;
+                this.y = Math.random() * (canvas.height * 0.4);
+                this.speed = 0.2 + Math.random() * 0.4;
+                this.scale = 0.6 + Math.random() * 0.8;
+                this.opacity = 0.3 + Math.random() * 0.3;
+            }
+            draw() {
+                ctx.save(); ctx.translate(this.x, this.y); ctx.scale(this.scale, this.scale);
+                ctx.fillStyle = `rgba(255, 255, 255, ${this.opacity})`;
+                ctx.beginPath(); ctx.arc(0, 0, 30, 0, Math.PI * 2); ctx.arc(25, -15, 35, 0, Math.PI * 2);
+                ctx.arc(55, 0, 30, 0, Math.PI * 2); ctx.arc(25, 15, 30, 0, Math.PI * 2);
+                ctx.fill(); ctx.restore();
+            }
+            update() { this.x -= this.speed; if (this.x < -180) this.reset(); }
+        }
+
+        class Balloon {
+            constructor(type = 'normal') {
+                this.type = type; // normal, gold, heart
+                this.radius = type === 'normal' ? 35 + Math.random() * 10 : 40;
+                this.x = Math.random() * (canvas.width - this.radius * 2) + this.radius;
+                this.y = canvas.height + this.radius * 2;
+                this.speed = type === 'heart' ? 3 : 2 + Math.random() * 2;
+                this.angle = 0;
+                
+                if (type === 'gold') {
+                    this.color = '#f1c40f'; this.highlight = '#fff9ae';
+                } else if (type === 'heart') {
+                    this.color = '#ff4757'; this.highlight = '#ffcccc';
+                } else {
+                    this.hue = Math.random() * 360;
+                    this.color = `hsl(${this.hue}, 75%, 50%)`;
+                    this.highlight = `hsl(${this.hue}, 75%, 85%)`;
+                }
+            }
+            draw() {
+                // 끈
+                ctx.beginPath(); ctx.moveTo(this.x, this.y + this.radius);
+                ctx.lineTo(this.x + Math.sin(this.angle) * 5, this.y + this.radius + 35);
+                ctx.strokeStyle = "rgba(255, 255, 255, 0.5)"; ctx.stroke();
+
+                // 입체 풍선
+                const grad = ctx.createRadialGradient(this.x - this.radius/3, this.y - this.radius/3, this.radius/10, this.x, this.y, this.radius);
+                grad.addColorStop(0, this.highlight); grad.addColorStop(0.3, this.color); grad.addColorStop(1, 'rgba(0,0,0,0.2)');
+                
+                ctx.beginPath();
+                if(this.type === 'heart') { // 하트 풍선은 약간 더 길쭉하게
+                    ctx.ellipse(this.x, this.y, this.radius * 0.9, this.radius * 1.1, 0, 0, Math.PI * 2);
+                } else {
+                    ctx.ellipse(this.x, this.y, this.radius * 0.85, this.radius, 0, 0, Math.PI * 2);
+                }
+                ctx.fillStyle = grad; ctx.fill();
+
+                if(this.type === 'heart') {
+                    ctx.fillStyle = "white"; ctx.font = "bold 20px Arial"; ctx.textAlign = "center";
+                    ctx.fillText("♥", this.x, this.y + 7);
+                }
+            }
+            update() { this.y -= this.speed; this.x += Math.sin(this.angle) * 0.5; this.angle += 0.05; }
+        }
+
+        class Particle {
+            constructor(x, y, color) {
+                this.x = x; this.y = y; this.color = color;
+                this.radius = Math.random() * 3 + 1;
+                this.vx = (Math.random() - 0.5) * 10; this.vy = (Math.random() - 0.5) * 10;
+                this.alpha = 1;
+            }
+            draw() {
+                ctx.save(); ctx.globalAlpha = this.alpha;
+                ctx.beginPath(); ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                ctx.fillStyle = this.color; ctx.fill(); ctx.restore();
+            }
+            update() { this.x += this.vx; this.y += this.vy; this.alpha -= 0.04; }
+        }
+
+        for(let i=0; i<5; i++) clouds.push(new Cloud());
+
+        function initGame(difficulty) {
+            spawnInterval = config[difficulty].interval;
+            maxMissed = config[difficulty].limit;
+            document.getElementById('start-screen').classList.add('hidden');
+            document.getElementById('lives').innerText = maxMissed;
+            isRunning = true;
+            gameStartTime = performance.now();
+            lastSpawnTime = gameStartTime;
+            animate(gameStartTime);
+        }
+
+        function handleAction(e) {
+            if (!isRunning) return;
+            const rect = canvas.getBoundingClientRect();
+            const clientX = e.touches ? e.touches[0].clientX : e.clientX;
+            const clientY = e.touches ? e.touches[0].clientY : e.clientY;
+            const mx = clientX - rect.left;
+            const my = clientY - rect.top;
+
+            for (let i = balloons.length - 1; i >= 0; i--) {
+                const b = balloons[i];
+                if (Math.hypot(mx - b.x, my - b.y) < b.radius + 15) {
+                    for (let j = 0; j < 12; j++) particles.push(new Particle(b.x, b.y, b.color));
+                    
+                    if (b.type === 'gold') score += 50;
+                    else if (b.type === 'heart') {
+                        score += 10;
+                        if (missed > 0) missed--; // 기회 회복
+                    }
+                    else score += 10;
+                    
+                    balloons.splice(i, 1);
+                    updateUI();
+                    if (score >= 500) winGame();
+                    break;
+                }
+            }
+        }
+
+        function updateUI() {
+            document.getElementById('score').innerText = score;
+            document.getElementById('lives').innerText = Math.max(0, maxMissed - missed);
+        }
+
+        canvas.addEventListener('mousedown', handleAction);
+        canvas.addEventListener('touchstart', (e) => { e.preventDefault(); handleAction(e); }, {passive: false});
+
+        function animate(now) {
+            if (!isRunning) return;
+
+            ctx.fillStyle = "#87CEEB"; ctx.fillRect(0, 0, canvas.width, canvas.height);
+            clouds.forEach(c => { c.update(); c.draw(); });
+
+            // 선형 난이도 상승 (5초마다 1개씩 추가)
+            const elapsed = (now - gameStartTime) / 1000;
+            const spawnCount = 1 + Math.floor(elapsed / 5);
+
+            if (now - lastSpawnTime > spawnInterval) {
+                for(let i=0; i < Math.min(spawnCount, 8); i++) {
+                    const rand = Math.random();
+                    let type = 'normal';
+                    if (rand < 0.05) type = 'heart'; // 5% 확률 하트
+                    else if (rand < 0.15) type = 'gold'; // 10% 확률 골드
+                    balloons.push(new Balloon(type));
+                }
+                lastSpawnTime = now;
+            }
+
+            for (let i = balloons.length - 1; i >= 0; i--) {
+                balloons[i].update(); balloons[i].draw();
+                if (balloons[i].y + balloons[i].radius < 0) {
+                    balloons.splice(i, 1);
+                    missed++; updateUI();
+                    if (missed >= maxMissed) gameOver();
+                }
+            }
+
+            for (let i = particles.length - 1; i >= 0; i--) {
+                particles[i].update(); particles[i].draw();
+                if (particles[i].alpha <= 0) particles.splice(i, 1);
+            }
+            requestAnimationFrame(animate);
+        }
+
+        function winGame() {
+            isRunning = false;
+            document.getElementById('victory-screen').classList.remove('hidden');
+        }
+
+        function gameOver() {
+            isRunning = false;
+            document.getElementById('final-score').innerText = `최종 점수: ${score}`;
+            document.getElementById('game-over-screen').classList.remove('hidden');
+        }
+    </script>
+</body>
+</html>
